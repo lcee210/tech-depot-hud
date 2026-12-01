@@ -352,6 +352,60 @@
     background: var(--orange);
     border-radius: 5px;
   }
+
+  /* ============================================================
+     HOLIDAY THEME — on Dec 1 to Jan 2 only (see holiday script at bottom).
+     Test any time with ?holiday=1 on the URL; ?holiday=0 forces it off.
+     To remove for good: delete this block and the HOLIDAY script block.
+     ============================================================ */
+  #hud-holiday{ position:fixed; inset:0; pointer-events:none; z-index:50; }
+  #hud-holiday canvas{ position:absolute; inset:0; width:100%; height:100%; }
+
+  /* string lights hanging from the orange/red stripe */
+  #hud-holiday .lights{
+    position:absolute; top:14px; left:0; right:0; height:22px;
+    display:flex; justify-content:space-around; align-items:flex-start;
+  }
+  #hud-holiday .bulb{
+    width:10px; height:15px; margin-top:4px;
+    border-radius: 50% 50% 50% 50% / 60% 60% 40% 40%;
+    background: var(--c); box-shadow: 0 3px 12px 2px var(--c);
+    animation: hud-twinkle var(--d) ease-in-out infinite alternate;
+  }
+  #hud-holiday .bulb::before{
+    content:""; display:block; width:6px; height:4px; margin:-4px auto 0;
+    background:#2a2624; border-radius:1px;
+  }
+  @keyframes hud-twinkle{
+    from{ opacity:1;   filter:brightness(1.15); }
+    to  { opacity:.35; filter:brightness(.7); box-shadow:0 2px 4px 0 var(--c); }
+  }
+
+  /* greeting / countdown pill, top-center between the WB badge and slide counter */
+  #hud-holiday .greeting{
+    position:absolute;
+    top: clamp(28px, 3vw, 48px);
+    left:50%; transform:translateX(-50%);
+    font-family:'Archivo Black', sans-serif;
+    font-size: clamp(16px, 2vh, 24px);
+    color: var(--text);
+    background:#17130f;
+    border:1px solid var(--orange);
+    border-radius:999px;
+    padding: 6px 20px;
+    white-space:nowrap;
+  }
+
+  /* candy-cane accents on existing elements */
+  body.holiday #underline{
+    background: repeating-linear-gradient(135deg, var(--red) 0 10px, var(--text) 10px 20px);
+  }
+  body.holiday #progress-fill{
+    background: repeating-linear-gradient(135deg, var(--red) 0 8px, var(--text) 8px 16px);
+    background-size: 22.6px 22.6px;
+    animation: hud-candy 1s linear infinite;
+  }
+  @keyframes hud-candy{ from{ background-position:0 0; } to{ background-position:22.6px 0; } }
 </style>
 </head>
 <body>
@@ -1020,6 +1074,112 @@ updateClock();
 updateDate();
 setInterval(updateClock, 1000);
 setInterval(updateDate, 60 * 1000);
+</script>
+<script>
+/* ============================================================
+   HOLIDAY THEME
+   Shows Dec 1 to Jan 2 and removes itself afterward, even if the kiosk
+   never reloads. Doesn't touch data loading or slide rotation.
+   ?holiday=1 forces it on (for testing), ?holiday=0 forces it off.
+   ============================================================ */
+(function(){
+  const force = new URLSearchParams(location.search).get('holiday');
+
+  function inSeason(d){
+    if (force === '1') return true;
+    if (force === '0') return false;
+    const m = d.getMonth(), day = d.getDate();
+    return m === 11 || (m === 0 && day <= 2);
+  }
+
+  function greeting(d){
+    const m = d.getMonth(), day = d.getDate();
+    if (m === 11 && day < 25){
+      const n = Math.round((new Date(d.getFullYear(), 11, 25) - new Date(d.getFullYear(), m, day)) / 86400000);
+      return '🎄 ' + n + (n === 1 ? ' Day' : ' Days') + ' Until Christmas';
+    }
+    if (m === 11 && day === 25) return '🎄 Merry Christmas from Tech Depot!';
+    if (m === 11 && day === 31) return '🎉 Happy New Year’s Eve!';
+    if (m === 11) return '❄️ Happy Holidays from Tech Depot';
+    if (m === 0)  return '🎉 Happy New Year from Tech Depot!';
+    return '❄️ Happy Holidays from Tech Depot';
+  }
+
+  if (!inSeason(new Date())) return;
+
+  document.body.classList.add('holiday');
+  const root = document.createElement('div');
+  root.id = 'hud-holiday';
+  const canvas = document.createElement('canvas');
+  const lights = document.createElement('div');
+  lights.className = 'lights';
+  const pill = document.createElement('div');
+  pill.className = 'greeting';
+  root.append(canvas, lights, pill);
+  document.body.appendChild(root);
+
+  const COLORS = ['#ff7300', '#da291c', '#2fa84f', '#fff2b3']; // orange, red, green, warm white
+  function buildLights(){
+    lights.innerHTML = '';
+    const count = Math.ceil(window.innerWidth / 48);
+    for (let i = 0; i < count; i++){
+      const b = document.createElement('span');
+      b.className = 'bulb';
+      b.style.setProperty('--c', COLORS[i % COLORS.length]);
+      b.style.setProperty('--d', (0.9 + Math.random() * 1.4).toFixed(2) + 's');
+      b.style.animationDelay = (Math.random() * 2).toFixed(2) + 's';
+      lights.appendChild(b);
+    }
+  }
+
+  // light snowfall, kept faint so the numbers stay readable
+  const ctx = canvas.getContext('2d');
+  const FLAKES = 70;
+  let W = 0, H = 0, flakes = [], running = true;
+  function resize(){
+    W = canvas.width = window.innerWidth;
+    H = canvas.height = window.innerHeight;
+    buildLights();
+  }
+  function newFlake(anyY){
+    return { x: Math.random() * W, y: anyY ? Math.random() * H : -10,
+             r: 1 + Math.random() * 2.5, vy: 0.3 + Math.random() * 0.8,
+             sway: Math.random() * Math.PI * 2, a: 0.2 + Math.random() * 0.35 };
+  }
+  resize();
+  for (let i = 0; i < FLAKES; i++) flakes.push(newFlake(true));
+  window.addEventListener('resize', resize);
+
+  function tick(){
+    if (!running) return;
+    ctx.clearRect(0, 0, W, H);
+    for (let i = 0; i < flakes.length; i++){
+      let f = flakes[i];
+      f.y += f.vy; f.sway += 0.01; f.x += Math.sin(f.sway) * 0.3;
+      if (f.y > H + 10) f = flakes[i] = newFlake(false);
+      ctx.beginPath();
+      ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(255,255,255,' + f.a + ')';
+      ctx.fill();
+    }
+    requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+
+  function refresh(){
+    const now = new Date();
+    if (!inSeason(now)){
+      running = false;
+      root.remove();
+      document.body.classList.remove('holiday');
+      clearInterval(timer);
+      return;
+    }
+    pill.textContent = greeting(now);
+  }
+  const timer = setInterval(refresh, 10 * 60 * 1000);
+  refresh();
+})();
 </script>
 </body>
 </html>
