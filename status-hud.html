@@ -6,7 +6,6 @@
 <title>Tech Depot HUD</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Archivo:wght@500;600;700&display=swap" rel="stylesheet">
-<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <style>
   :root{
     --bg: #0d0c0c;
@@ -429,7 +428,7 @@
     <div id="quote-block"></div>
     <div id="meta">SNAPSHOT — NOT LIVE &nbsp;·&nbsp; Updates Regularly</div>
     <div id="breakdown"></div>
-    <div id="warning">Showing sample data — check DATA_URL in config</div>
+    <div id="warning">Showing sample data — could not load the HUD data from GitHub</div>
   </div>
 
   <div id="date">-- --- --</div>
@@ -440,38 +439,32 @@
 /* ============================================================
    CONFIG
 
-   One workbook drives every slide below. Point DATA_URL at the
-   raw case-list export living in the same repo/folder as this
-   page (same-origin — see notes from earlier in the build).
+   Data comes from the Power Automate flow "Tech Depot HUD - Publish",
+   which writes two GitHub issues in lcee210/tech-depot-hud every
+   15 minutes on weekdays (6:00 AM to 5:45 PM Central):
+     #1  HUD data - open cases   -> open cases (cols + rows)
+     #2  HUD data - summary      -> resolved counts + active dispatches
+   Both issues are read with ONE call to GitHub's public API (no login).
+   GitHub allows 60 calls an hour per network address without a login;
+   this page uses about 13.
 
-   STATUS_COLUMN must match your export's column header exactly.
-   Each slide either counts every row (filterValue: null) or
-   counts rows where STATUS_COLUMN equals filterValue.
-
-   To add more slides later (you mentioned more are coming),
-   just add another { label, filterValue } entry below.
+   If a refresh fails, the page keeps showing the last good data.
+   Sample data only appears if the page has never loaded real data.
    ============================================================ */
-const DATA_URL = "https://raw.githubusercontent.com/lcee210/tech-depot-hud/main/data.xlsx";
-const SHEET_NAME = "";              // leave blank to use the first tab
+const ISSUES_URL = "https://api.github.com/repos/lcee210/tech-depot-hud/issues?state=open&per_page=20";
+const OPEN_ISSUE_NUMBER = 1;
+const SUMMARY_ISSUE_NUMBER = 2;
 const STATUS_COLUMN = "Status Reason";
 const DWELL_SECONDS = 10;           // how long each slide stays on screen
-const SYNC_MINUTE_PAST_HOUR = 2;    // refetch this many minutes after each hour,
-                                     // to line up with the hourly export script
-const FALLBACK_REFETCH_MINUTES = 5; // safety-net refetch, independent of the above
+const SYNC_MINUTE_PAST_HOUR = 2;    // also refetch this many minutes after each hour
+const FALLBACK_REFETCH_MINUTES = 5; // regular refetch; the flow updates every 15 minutes
 
 const OWNER_COLUMN = "Owner";
 const HOLD_CODE_COLUMN = "On Hold Code";
 const CSI_COLUMN = "CSI Sub Category";
 const CUSTOMER_COLUMN = "Customer";
 
-// ── Resolved-cases source (separate Dynamics view/export) ──
-const RESOLVED_URL = "https://raw.githubusercontent.com/lcee210/tech-depot-hud/main/resolved.xlsx";
-const RESOLVED_SHEET_NAME = "";
-const RESOLVED_DATE_COLUMN = "Resolved On";  // verify against your real export
-
-// ── Ongoing-projects source (manually updated) ──
-const PROJECTS_URL = "https://raw.githubusercontent.com/lcee210/tech-depot-hud/main/projects.xlsx";
-const PROJECTS_SHEET_NAME = "";
+// ── Dispatch columns (names set by the flow's Select_Dispatches step) ──
 const DISPATCH_SITE_COLUMN = "Site";
 const DISPATCH_ISSUE_COLUMN = "Issue";
 const DISPATCH_STATUS_COLUMN = "Status";
@@ -505,7 +498,7 @@ const SLIDES = [
       { name: "WB Franchise Unit 0369", count: 3 },
       { name: "WB Unit 0840", count: 3 }
     ] },
-  { label: "Did You Know", type: "fact" },
+  { label: "Did You Know", type: "fact", source: "resolved" },
   { label: "Active Dispatches", type: "projects", source: "projects" }
 ];
 
@@ -531,7 +524,7 @@ const SAMPLE_DISPATCHES = [
 
 let rawRows = null;
 let usingSample = false;
-let resolvedRows = null;
+let resolvedCounts = null;
 let usingSampleResolved = false;
 let projectRows = null;
 let usingSampleProjects = false;
@@ -546,64 +539,66 @@ function isRowEmpty(row){
   return Object.values(row).every(v => v === '' || v === null || v === undefined);
 }
 
-async function fetchWorkbookRows(url, sheetNamePref){
-  const cacheBustUrl = url + (url.includes('?') ? '&' : '?') + 'v=' + Date.now();
-  const resp = await fetch(cacheBustUrl, { cache: 'no-store' });
-  if (!resp.ok) throw new Error('fetch failed: ' + resp.status);
-  const buffer = await resp.arrayBuffer();
-  const workbook = XLSX.read(buffer, { type: 'array' });
-  const sheetName = sheetNamePref && workbook.SheetNames.includes(sheetNamePref)
-    ? sheetNamePref
-    : workbook.SheetNames[0];
-  const sheet = workbook.Sheets[sheetName];
-  const rows = XLSX.utils.sheet_to_json(sheet, { defval: '' }).filter(r => !isRowEmpty(r));
-  if (!rows.length) throw new Error('empty sheet');
-  return rows;
+// Turns {cols:[...], rows:[[...],...]} into row objects keyed by column name,
+// the same shape the old Excel reader produced.
+function tableToObjects(cols, rows){
+  return (rows || []).map(r => {
+    const obj = {};
+    cols.forEach((c, i) => { obj[c] = (r[i] === null || r[i] === undefined) ? '' : r[i]; });
+    return obj;
+  });
 }
 
-async function loadWorkbook(){
-  try {
-    rawRows = await fetchWorkbookRows(DATA_URL, SHEET_NAME);
-    usingSample = false;
-  } catch (err){
-    rawRows = null;
-    usingSample = true;
-  }
-}
-
-async function loadResolvedWorkbook(){
-  try {
-    resolvedRows = await fetchWorkbookRows(RESOLVED_URL, RESOLVED_SHEET_NAME);
-    usingSampleResolved = false;
-  } catch (err){
-    resolvedRows = null;
-    usingSampleResolved = true;
-  }
-}
-
-async function loadProjectsWorkbook(){
-  try {
-    const rows = await fetchWorkbookRows(PROJECTS_URL, PROJECTS_SHEET_NAME);
-    // Trim whitespace from column headers — real-world exports sometimes
-    // have trailing spaces (e.g. "Unit " instead of "Unit").
-    projectRows = rows.map(row => {
-      const cleaned = {};
-      Object.keys(row).forEach(key => { cleaned[key.trim()] = row[key]; });
-      return cleaned;
-    });
-    usingSampleProjects = false;
-  } catch (err){
-    projectRows = null;
-    usingSampleProjects = true;
-  }
+async function fetchIssueData(){
+  const url = ISSUES_URL + '&v=' + Date.now();
+  const resp = await fetch(url, { cache: 'no-store' });
+  if (!resp.ok) throw new Error('GitHub fetch failed: ' + resp.status);
+  const issues = await resp.json();
+  const find = n => issues.find(i => i.number === n);
+  const openIssue = find(OPEN_ISSUE_NUMBER);
+  const summaryIssue = find(SUMMARY_ISSUE_NUMBER);
+  return {
+    open: openIssue ? JSON.parse(openIssue.body) : null,
+    summary: summaryIssue ? JSON.parse(summaryIssue.body) : null
+  };
 }
 
 async function loadAllSources(){
-  await Promise.all([
-    loadWorkbook(),
-    loadResolvedWorkbook(),
-    loadProjectsWorkbook()
-  ]);
+  let data;
+  try {
+    data = await fetchIssueData();
+  } catch (err){
+    // Keep whatever loaded last time; only fall back to sample data
+    // if nothing has ever loaded.
+    if (!rawRows) usingSample = true;
+    if (!resolvedCounts) usingSampleResolved = true;
+    if (!projectRows) usingSampleProjects = true;
+    return;
+  }
+
+  try {
+    const rows = tableToObjects(data.open.cols, data.open.rows);
+    rawRows = rows;
+    usingSample = false;
+  } catch (err){
+    if (!rawRows) usingSample = true;
+  }
+
+  try {
+    const r = data.summary.resolved;
+    if (typeof r.day !== 'number') throw new Error('bad resolved counts');
+    resolvedCounts = r;
+    usingSampleResolved = false;
+  } catch (err){
+    if (!resolvedCounts) usingSampleResolved = true;
+  }
+
+  try {
+    projectRows = tableToObjects(data.summary.dispatchCols, data.summary.dispatches);
+    usingSampleProjects = false;
+  } catch (err){
+    if (!projectRows) usingSampleProjects = true;
+  }
 }
 
 function countForSlide(slide, index){
@@ -659,7 +654,8 @@ function businessDaysSince(startDate, endDate){
 }
 
 function excelDateToJS(value){
-  // Handles both real Date objects and Excel serial numbers
+  // Handles Date objects, Excel serial numbers and ISO text such as
+  // "2026-12-11T18:16:02Z" (what the flow sends; UTC, shown in local time)
   if (value instanceof Date) return value;
   if (typeof value === 'number') {
     return new Date(Math.round((value - 25569) * 86400 * 1000));
@@ -672,9 +668,8 @@ function getComputedFacts(){
   const facts = [];
 
   // Cases closed per time period, each a candidate in the random pool.
-  // getResolvedCount already falls back to sample data on its own, so
-  // these are always available even before resolved.xlsx has real data
-  // behind it.
+  // getResolvedCount falls back to sample data on its own if the
+  // summary issue hasn't loaded yet.
   RESOLVED_PERIODS.forEach(period => {
     facts.push({
       kind: 'number',
@@ -721,15 +716,11 @@ function startOfPeriod(period, now){
 }
 
 function getResolvedCount(periodKey){
-  if (usingSampleResolved || !resolvedRows){
+  if (usingSampleResolved || !resolvedCounts){
     return SAMPLE_RESOLVED_COUNTS[periodKey] ?? 0;
   }
-  const now = new Date();
-  const start = startOfPeriod(periodKey, now);
-  return resolvedRows.filter(r => {
-    const d = excelDateToJS(r[RESOLVED_DATE_COLUMN]);
-    return d && d >= start && d <= now;
-  }).length;
+  // The flow counts these in Central time (week starts Monday).
+  return resolvedCounts[periodKey] ?? 0;
 }
 
 function getDispatches(){
